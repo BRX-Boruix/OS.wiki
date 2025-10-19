@@ -1,4 +1,4 @@
-# **Discontinuation of i386 Architecture Support Notice**(2025/10/19 08:16(UTC+8))
+# **Discontinuation of i386 Architecture Support Notice** (2025/10/19 08:16(UTC+8))
 
 ## **Important Change**
 
