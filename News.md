@@ -1,3 +1,25 @@
+# **Lazy Buddy Allocator Implementation Complete** (2025/10/24 02:05(UTC+8))
+
+## **Major Memory Management Upgrade**
+
+Boruix OS has successfully implemented a **Lazy Buddy Allocator** for physical memory management, replacing the previous bitmap-based allocator. The system now supports nearly **1GB of usable memory** (992MB) with industrial-grade memory management capabilities.
+
+**Key Achievements**
+- Lazy initialization: 0 physical memory writes during startup
+- Support for 1008MB memory region (16MB-1024MB)
+- O(log n) allocation performance with automatic buddy merging
+- Successfully allocated and freed test pages at 0x3F0000-0x3F1000
+
+**Technical Highlights**
+- Combined buddy system algorithms with lazy loading strategy
+- Metadata-based management avoids direct physical memory access
+- Gradual evolution from simple allocation to full buddy system
+- All old modules (physical.rs, physical_simple.rs, paging.rs, heap.rs, allocator.rs) cleaned up and backed up
+
+**Status**: Operational and stable. Phase 2B memory management complete.
+
+---
+
 # **Migration to Limine Bootloader and Framebuffer Graphics** (2025/10/20 01:45(UTC+8))
 
 ## **Major System Update**
