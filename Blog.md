@@ -1,3 +1,185 @@
+# **Implementing Double Fault Handling: Building a Safety Net for Kernel Panics** (2025/10/24 05:40(UTC+8))
+
+## **The Problem: Triple Faults**
+
+When developing Boruix OS's memory management system, we encountered triple faults - a critical x86_64 condition that causes immediate CPU reset with minimal diagnostic information. A triple fault occurs when:
+
+1. An exception happens (e.g., page fault)
+2. While handling that exception, another exception occurs (double fault)
+3. While handling the double fault, yet another exception happens (triple fault → reset)
+
+The CPU dump showed only `Triple fault` with register states, but no stack trace or meaningful context. This made debugging extremely difficult.
+
+## **The Solution: IST (Interrupt Stack Table)**
+
+x86_64 provides the IST mechanism specifically to prevent triple faults when handling critical exceptions like double faults. The key insight is that double faults often happen due to stack corruption or invalid RSP. If the double fault handler tries to use the same corrupted stack, it immediately triggers another exception → triple fault.
+
+IST solves this by switching to a clean, dedicated stack when handling specific exceptions.
+
+## **Implementation Steps**
+
+### **1. Task State Segment (TSS)**
+
+The TSS holds pointers to up to 7 IST stacks. We define it in C:
+
+```c
+typedef struct {
+    uint32_t reserved1;
+    uint64_t rsp0;          // Ring 0 stack pointer
+    uint64_t rsp1;          // Ring 1 stack pointer
+    uint64_t rsp2;          // Ring 2 stack pointer
+    uint64_t reserved2;
+    uint64_t ist[7];        // Interrupt Stack Table (7 pointers)
+    uint64_t reserved3;
+    uint16_t reserved4;
+    uint16_t iopb_offset;   // I/O permission bitmap offset
+} __attribute__((packed)) tss_t;
+```
+
+We allocate a 4KB stack for double fault handling and initialize `tss.ist[0]` (IST1) to point to the top of this stack:
+
+```c
+static uint8_t double_fault_stack[4096] __attribute__((aligned(16)));
+
+void tss_init(void) {
+    memset(&tss, 0, sizeof(tss_t));
+    tss.ist[0] = (uint64_t)double_fault_stack + sizeof(double_fault_stack);
+}
+```
+
+### **2. Custom GDT (Global Descriptor Table)**
+
+To use the TSS, we need a valid GDT entry. Boruix OS initially relied on Limine bootloader's GDT, but we discovered that creating our own GDT provides better control:
+
+```c
+typedef struct {
+    uint16_t limit_low;
+    uint16_t base_low;
+    uint8_t  base_middle;
+    uint8_t  access;
+    uint8_t  granularity;
+    uint8_t  base_high;
+} __attribute__((packed)) gdt_entry_t;
+
+typedef struct {
+    uint16_t limit_low;
+    uint16_t base_low;
+    uint8_t  base_middle;
+    uint8_t  flags;
+    uint8_t  granularity;
+    uint8_t  base_high;
+    uint32_t base_higher;
+    uint32_t reserved;
+} __attribute__((packed)) gdt_tss_entry_t;
+
+static gdt_entry_t gdt[6];
+static gdt_tss_entry_t tss_entry;
+```
+
+The GDT contains:
+- Entry 0: Null descriptor (required)
+- Entry 1: Kernel code segment (0x08)
+- Entry 2: Kernel data segment (0x10)
+- Entry 3: User code segment (0x18)
+- Entry 4: User data segment (0x20)
+- Entry 5-6: TSS descriptor (16 bytes, 0x28)
+
+### **3. IDT Configuration with IST**
+
+We extend the IDT setup to support IST indices:
+
+```c
+void idt_set_gate_with_ist(uint8_t num, uint64_t handler, uint8_t ist) {
+    idt_entries[num].offset_low = handler & 0xFFFF;
+    idt_entries[num].selector = 0x08;  // Kernel code segment
+    idt_entries[num].ist = ist;        // IST index (1-7)
+    idt_entries[num].type_attr = 0x8E; // Present, DPL=0, Interrupt Gate
+    idt_entries[num].offset_mid = (handler >> 16) & 0xFFFF;
+    idt_entries[num].offset_high = (handler >> 32) & 0xFFFFFFFF;
+    idt_entries[num].zero = 0;
+}
+```
+
+For double fault (INT 8), we configure it to use IST1:
+
+```c
+idt_set_gate_with_ist(8, (uint64_t)isr8, 1);
+```
+
+### **4. Professional Kernel Panic Screen**
+
+The double fault handler now displays comprehensive diagnostic information:
+
+```
+###############################################################################
+#                                                                             #
+#                           BORUIX KERNEL PANIC                               #
+#                                                                             #
+#  The kernel crashed.                                                        #
+#  The first level of error interception (SYSTEM HAS DEAD PAGE) is not caught #
+#  , which is a very serious problem.                                         #
+#  This is a protected page to provide as much critical information as        #
+#  possible.                                                                  #
+#  Please go to https://os.boruix.thelang.cn/terrible/help for                #
+#  documentation.                                                             #
+#                                                                             #
+###############################################################################
+
+DOUBLE FAULT DETECTED!
+A double fault occurred - this means an exception happened while handling
+another exception. Using independent stack (IST1) for safe handling.
+
+=== SYSTEM STATE DUMP ===
+Error Code: 0x00000000
+RIP (Instruction): 0x0000000000102A3B
+RSP (Stack):       0xFFFFFFFF80001FF8
+[... full register dump ...]
+
+###############################################################################
+#                              TERRIBLE KERNEL                                #
+###############################################################################
+```
+
+## **Build System Fix**
+
+During implementation, we encountered a linker error: both `tss.c` and `tss.asm` were producing `tss.o`, causing multiple definition errors. We fixed this by implementing a naming convention:
+
+**Format**: `{parent_folder}-{filename}-{language}.o`
+
+**Makefile changes**:
+```make
+$(BUILD_ARCH_DIR)/%-c.o: src/kernel/arch/$(ARCH_DIR)/%.c
+    @mkdir -p $(@D)
+    $(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD_ARCH_DIR)/%-asm.o: src/kernel/arch/$(ARCH_DIR)/%.asm
+    @mkdir -p $(@D)
+    $(ASM) $(ASMFLAGS) $< -o $@
+```
+
+This generates unique names like:
+- `kernel/arch/x86_64/tss-c.o` (from `tss.c`)
+- `kernel/arch/x86_64/tss-asm.o` (from `tss.asm`)
+
+## **Results**
+
+Before: Triple fault → immediate reset, no information
+
+After: Double fault caught → full register dump → safe halt
+
+The system now properly catches double faults and displays actionable diagnostic information, significantly improving debuggability. Testing with the `dftest` command confirms the handler works correctly.
+
+## **Technical Lessons**
+
+1. **IST is essential for robust exception handling** - Never rely on the current stack for critical exceptions
+2. **Custom GDT provides better control** - While bootloader GDTs work, managing your own gives flexibility
+3. **Build system details matter** - Object file naming conflicts can block progress
+4. **Professional error messages help users** - Clear, informative panic screens are part of OS quality
+
+Next steps: Implement page table management with proper exception handling now that we have a safety net.
+
+---
+
 # **Implementing a Lazy Buddy Allocator: From Triple Faults to 1GB Memory Support** (2025/10/24 02:05(UTC+8))
 
 ## **The Challenge**

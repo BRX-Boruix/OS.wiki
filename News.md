@@ -1,3 +1,24 @@
+# **Double Fault Handler with IST Support** (2025/10/24 05:40(UTC+8))
+
+## **Critical Error Handling Mechanism**
+
+Boruix OS now implements proper double fault handling using x86_64 Interrupt Stack Table (IST), providing a safety net when the first level of error interception fails.
+
+**Key Features**
+- Independent stack (IST1) for safe double fault handling
+- Custom GDT with TSS descriptor for IST configuration
+- Comprehensive register dump (GPRs + extended R8-R15)
+- Professional kernel panic screen with diagnostic information
+
+**Technical Implementation**
+- TSS structure with 4KB dedicated double fault stack
+- IDT entry 8 configured with IST index 1
+- Object file naming convention fixed: `{folder}-{file}-{lang}.o`
+
+**Status**: Operational. Triple fault converted to catchable double fault.
+
+---
+
 # **Lazy Buddy Allocator Implementation Complete** (2025/10/24 02:05(UTC+8))
 
 ## **Major Memory Management Upgrade**
